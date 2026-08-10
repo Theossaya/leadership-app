@@ -4,6 +4,12 @@ import { firstNameOf } from './utils'
 
 export type ReportStatusLabel = 'not started' | 'draft' | 'submitted' | 'reviewed' | 'flagged'
 
+export interface Absentee {
+  name: string
+  phone: string | null
+  reason: string | null
+}
+
 export interface CompanyWeekRow {
   companyId: string
   company: string
@@ -11,7 +17,7 @@ export interface CompanyWeekRow {
   status: ReportStatusLabel
   present: number
   absent: number
-  absentNames: string[]
+  absentees: Absentee[]
   openCares: number
   notes: string | null
 }
@@ -54,14 +60,16 @@ export async function getWeekSummary(
 
   const reportIds = (reports ?? []).map((r) => r.id)
   const presentByReport = new Map<string, number>()
-  const absentNamesByReport = new Map<string, string[]>()
+  const absenteesByReport = new Map<string, Absentee[]>()
   const openCaresByReport = new Map<string, number>()
 
   if (reportIds.length > 0) {
     const [{ data: attendance }, { data: cases }] = await Promise.all([
       supabase
+        // phone + reason come along so the office can start calling straight
+        // from the export without opening another screen
         .from('attendance_records')
-        .select('report_id, present, member:members(full_name)')
+        .select('report_id, present, absence_reason, member:members(full_name, phone)')
         .in('report_id', reportIds),
       supabase.from('follow_up_cases').select('report_id, status').in('report_id', reportIds),
     ])
@@ -70,9 +78,15 @@ export async function getWeekSummary(
       if (a.present) {
         presentByReport.set(a.report_id, (presentByReport.get(a.report_id) ?? 0) + 1)
       } else {
-        const list = absentNamesByReport.get(a.report_id) ?? []
-        if (a.member?.full_name) list.push(a.member.full_name)
-        absentNamesByReport.set(a.report_id, list)
+        const list = absenteesByReport.get(a.report_id) ?? []
+        if (a.member?.full_name) {
+          list.push({
+            name: a.member.full_name,
+            phone: a.member.phone ?? null,
+            reason: a.absence_reason ?? null,
+          })
+        }
+        absenteesByReport.set(a.report_id, list)
       }
     }
     for (const c of cases ?? []) {
@@ -84,15 +98,17 @@ export async function getWeekSummary(
 
   const rows: CompanyWeekRow[] = (companies ?? []).map((c) => {
     const report = reportByCompany.get(c.id)
-    const absentNames = report ? (absentNamesByReport.get(report.id) ?? []) : []
+    const absentees = report
+      ? (absenteesByReport.get(report.id) ?? []).sort((a, b) => a.name.localeCompare(b.name))
+      : []
     return {
       companyId: c.id,
       company: c.name,
       leader: leaderByCompany.get(c.id) ?? '—',
       status: (report?.status ?? 'not started') as ReportStatusLabel,
       present: report ? (presentByReport.get(report.id) ?? 0) : 0,
-      absent: absentNames.length,
-      absentNames,
+      absent: absentees.length,
+      absentees,
       openCares: report ? (openCaresByReport.get(report.id) ?? 0) : 0,
       notes: report?.notes ?? null,
     }
@@ -126,7 +142,10 @@ export function statusText(status: ReportStatusLabel): string {
 
 function csvCell(value: string | number): string {
   const s = String(value ?? '')
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+  // Neutralise spreadsheet formula injection (a name or reason starting with
+  // = + - @ would otherwise execute when opened in Excel/Sheets).
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s
+  return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe
 }
 
 export function weekSummaryToCsv(summary: WeekSummary, serviceLabel: string): string {
@@ -154,7 +173,7 @@ export function weekSummaryToCsv(summary: WeekSummary, serviceLabel: string): st
         statusText(r.status),
         r.present,
         r.absent,
-        r.absentNames.join('; '),
+        r.absentees.map((a) => (a.phone ? `${a.name} (${a.phone})` : a.name)).join('; '),
         r.openCares,
         r.notes ?? '',
       ]
@@ -177,6 +196,25 @@ export function weekSummaryToCsv(summary: WeekSummary, serviceLabel: string): st
       .map(csvCell)
       .join(',')
   )
+
+  // Call list — one row per absentee so the office can sort/filter and work
+  // through it directly, rather than unpicking a joined cell.
+  const allAbsentees = summary.rows.flatMap((r) =>
+    r.absentees.map((a) => ({ company: r.company, leader: r.leader, ...a }))
+  )
+  if (allAbsentees.length > 0) {
+    lines.push('')
+    lines.push(csvCell(`ABSENTEES TO FOLLOW UP (${allAbsentees.length})`))
+    lines.push(['Member', 'Phone', 'Company', 'Company leader', 'Reason given'].map(csvCell).join(','))
+    for (const a of allAbsentees) {
+      lines.push(
+        [a.name, a.phone ?? 'no phone on file', a.company, a.leader, a.reason ?? '']
+          .map(csvCell)
+          .join(',')
+      )
+    }
+  }
+
   return lines.join('\n')
 }
 

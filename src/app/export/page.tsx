@@ -21,6 +21,10 @@ export default async function ExportPage({
   const service = recent.find((s) => s.date === searchParams.service) ?? getCurrentService()
   const summary = await getWeekSummary(supabase, service.date)
   const t = summary.totals
+  // Flat call list across every company, sorted so missing numbers sink to the bottom
+  const absentees = summary.rows
+    .flatMap((r) => r.absentees.map((a) => ({ ...a, company: r.company })))
+    .sort((a, b) => (a.phone ? 0 : 1) - (b.phone ? 0 : 1) || a.name.localeCompare(b.name))
 
   return (
     <main className="max-w-[840px] mx-auto px-6 py-8 print:py-0 text-ink">
@@ -95,26 +99,59 @@ export default async function ExportPage({
         </tbody>
       </table>
 
-      {/* Detail: absentees + notes per company that has them */}
-      {summary.rows.some((r) => r.absentNames.length > 0 || r.notes) && (
+      {/* Call list — every absentee with a number, ready to work through */}
+      {absentees.length > 0 && (
+        <section className="mt-8">
+          <h2 className="text-[15px] font-semibold tracking-[-0.014em] mb-1">
+            Absentees to follow up ({absentees.length})
+          </h2>
+          <p className="text-[12px] text-ink-3 mb-3">
+            Phone numbers as recorded by each company leader.
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-[13px]">
+              <thead>
+                <tr className="text-left text-ink-3 border-b border-[var(--rule-strong)]">
+                  <th className="py-2 pr-3 font-semibold">Member</th>
+                  <th className="py-2 pr-3 font-semibold">Phone</th>
+                  <th className="py-2 pr-3 font-semibold">Company</th>
+                  <th className="py-2 pr-3 font-semibold">Reason given</th>
+                </tr>
+              </thead>
+              <tbody>
+                {absentees.map((a, i) => (
+                  <tr key={i} className="border-b border-[var(--rule)] align-top">
+                    <td className="py-2.5 pr-3 font-medium whitespace-nowrap">{a.name}</td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap tabular-nums">
+                      {a.phone ? (
+                        <a href={`tel:${a.phone}`} className="text-calm font-medium">
+                          {a.phone}
+                        </a>
+                      ) : (
+                        <span className="text-ink-4">no phone on file</span>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3">{a.company}</td>
+                    <td className="py-2.5 pr-3 text-ink-2">{a.reason ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* Leaders' notes for the week */}
+      {summary.rows.some((r) => r.notes) && (
         <section className="mt-7">
-          <h2 className="text-[15px] font-semibold tracking-[-0.014em] mb-3">Details</h2>
-          <div className="flex flex-col gap-3.5">
+          <h2 className="text-[15px] font-semibold tracking-[-0.014em] mb-3">Notes from leaders</h2>
+          <div className="flex flex-col gap-3">
             {summary.rows
-              .filter((r) => r.absentNames.length > 0 || r.notes)
+              .filter((r) => r.notes)
               .map((r) => (
                 <div key={r.companyId} className="text-[13px] leading-[1.5]">
                   <div className="font-semibold">{r.company}</div>
-                  {r.absentNames.length > 0 && (
-                    <div className="text-ink-2">
-                      <span className="text-ink-3">Absent:</span> {r.absentNames.join(', ')}
-                    </div>
-                  )}
-                  {r.notes && (
-                    <div className="text-ink-2">
-                      <span className="text-ink-3">Note:</span> {r.notes}
-                    </div>
-                  )}
+                  <div className="text-ink-2">{r.notes}</div>
                 </div>
               ))}
           </div>
